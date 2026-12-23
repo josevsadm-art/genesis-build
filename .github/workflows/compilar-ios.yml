@@ -1,0 +1,70 @@
+# MODELO do workflow do repositorio ABERTO que compila o app de teste "Genesis Teste" para iPhone/iPad (guia: LEIA-ME_IOS.md desta pasta).
+# Este arquivo mora no repositorio fechado so como modelo (esta pasta nao e lida pelo GitHub Actions aqui). Copie-o para
+# .github/workflows/compilar-mac.yml do repositorio aberto. Nada do codigo, do log de compilacao nem do app fica publico:
+#  - so dispara a mao (workflow_dispatch), nunca por push ou pull request;
+#  - sem upload-artifact (artefato de repositorio publico e baixavel por qualquer conta do GitHub);
+#  - toda a saida do compilador vai para um arquivo (compilar_ios.sh) e o app vai para um Release do repositorio FECHADO;
+#  - o console so mostra "ETAPA <nome>" e "<nome>: ok/falhou".
+name: Compilar Genesis Teste (iPhone e iPad)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch ou tag do repositorio fechado'
+        default: 'main'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compilar-ios
+  cancel-in-progress: false
+
+env:
+  FECHADO: josevsadm-art/Genises-smartpedal
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Baixar o codigo do repositorio fechado
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FECHADO }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.GENESIS_TOKEN }}
+          path: src
+          show-progress: false
+          persist-credentials: false
+
+      - name: Compilar o .ipa (saida so em arquivo)
+        id: compilar
+        shell: bash
+        run: |
+          set +e
+          bash src/PedalHostJUCE/Tools/mac/compilar_ios.sh "$RUNNER_TEMP/saida"
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Enviar o resultado ao repositorio fechado (Release privado)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GENESIS_TOKEN }}
+        run: |
+          tag="ios-build-${GITHUB_RUN_ID}"
+          gh release create "$tag" --repo "$FECHADO" --prerelease --target "${{ inputs.ref }}" \
+            --title "iOS $tag" --notes "Compilacao do iPhone/iPad (workflow publico). Resultado em resultado.txt." >/dev/null
+          gh release upload "$tag" --repo "$FECHADO" "$RUNNER_TEMP/saida/resultado.txt" "$RUNNER_TEMP/saida/compilacao.log" >/dev/null
+          if [ -f "$RUNNER_TEMP/saida/GenesisTeste.ipa" ]; then
+            gh release upload "$tag" --repo "$FECHADO" "$RUNNER_TEMP/saida/GenesisTeste.ipa" >/dev/null
+          fi
+          echo "Resultado enviado ao Release $tag do repositorio fechado."
+
+      - name: Resultado
+        if: steps.compilar.outputs.status != '0'
+        shell: bash
+        run: |
+          echo "A compilacao falhou. O log completo esta no Release do repositorio fechado."
+          exit 1
